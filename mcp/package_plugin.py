@@ -33,7 +33,7 @@ def _mcp_json(executable_name: str) -> dict:
         "mcpServers": {
             "elrikpiro": {
                 "type": "stdio",
-                "command": "./bin/" + executable_name,
+                "command": "${PLUGIN_ROOT}/bin/" + executable_name,
                 "cwd": "${PLUGIN_ROOT}",
             }
         }
