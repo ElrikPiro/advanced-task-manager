@@ -1,0 +1,325 @@
+"""GET-only HTTPS client and strict projection for task reads."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import http.client
+import json
+import math
+import ssl
+import unicodedata
+from collections.abc import Sequence
+from typing import Any
+from urllib.parse import quote, urlencode
+
+from .config import Config
+from .errors import AdapterError, AdapterErrorKind
+
+_TIMEOUT_SECONDS = 5
+_MAX_BODY_BYTES = 1024 * 1024
+_ACCEPT = "application/hal+json"
+
+
+def _invalid_response() -> AdapterError:
+    return AdapterError(AdapterErrorKind.INVALID_RESPONSE)
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _invalid_response()
+    return value
+
+
+def _text(value: Any, *, nonempty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise _invalid_response()
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _invalid_response() from None
+    if nonempty and not value.strip():
+        raise _invalid_response()
+    return value
+
+
+def _optional_text(value: Any) -> str | None:
+    return None if value is None else _text(value)
+
+
+def _number(value: Any) -> int | float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid_response()
+    if isinstance(value, float) and not math.isfinite(value):
+        raise _invalid_response()
+    return value
+
+
+def _flag(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise _invalid_response()
+    return value
+
+
+def _integer(value: Any, minimum: int) -> int:
+    if type(value) is not int or value < minimum:
+        raise _invalid_response()
+    return value
+
+
+def _civil_day(value: Any) -> str:
+    text = _text(value)
+    try:
+        canonical = datetime.date.fromisoformat(text).isoformat()
+    except ValueError:
+        raise _invalid_response() from None
+    if canonical != text:
+        raise _invalid_response()
+    return text
+
+
+def _timestamp(value: Any) -> str:
+    text = _text(value, nonempty=True)
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise _invalid_response() from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise _invalid_response()
+    return text
+
+
+def _amount(value: Any) -> dict[str, str] | None:
+    if value is None:
+        return None
+    amount = _mapping(value)
+    return {
+        "value": _text(amount.get("value")),
+        "unit": _text(amount.get("unit")),
+    }
+
+
+def _status(value: Any) -> str:
+    if value not in ("open", "completed"):
+        raise _invalid_response()
+    return value
+
+
+def _task_summary(value: Any) -> dict[str, Any]:
+    task = _mapping(value)
+    return {
+        "id": _text(task.get("id"), nonempty=True),
+        "description": _text(task.get("description")),
+        "context": _text(task.get("context")),
+        "originalContext": _optional_text(task.get("originalContext")),
+        "start": _timestamp(task.get("start")),
+        "due": _timestamp(task.get("due")),
+        "severity": _number(task.get("severity")),
+        "totalCost": _amount(task.get("totalCost")),
+        "investedEffort": _amount(task.get("investedEffort")),
+        "status": _status(task.get("status")),
+        "calm": _flag(task.get("calm")),
+        "project": _optional_text(task.get("project")),
+        "waited": _optional_text(task.get("waited")),
+        "raised": _optional_text(task.get("raised")),
+        "heuristicValue": _number(task.get("heuristicValue")),
+    }
+
+
+def _task_list(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise _invalid_response()
+    return [_task_summary(item) for item in value]
+
+
+def _planned_groups(value: Any) -> dict[str, list[dict[str, Any]]]:
+    groups = _mapping(value)
+    return {_civil_day(day): _task_list(items) for day, items in groups.items()}
+
+
+def _project_agenda(document: dict[str, Any]) -> dict[str, Any]:
+    embedded = _mapping(document.get("_embedded"))
+    return {
+        "day": _civil_day(document.get("day")),
+        "timeZone": _text(document.get("timeZone"), nonempty=True),
+        "activeUrgentTasks": _task_list(embedded.get("activeUrgentTasks")),
+        "plannedUrgentTasks": _task_list(embedded.get("plannedUrgentTasks")),
+        "plannedTasksByDate": _planned_groups(embedded.get("plannedTasksByDate")),
+        "otherTasks": _task_list(embedded.get("otherTasks")),
+    }
+
+
+def _project_search(document: dict[str, Any]) -> dict[str, Any]:
+    embedded = _mapping(document.get("_embedded"))
+    return {
+        "total": _integer(document.get("total"), 0),
+        "page": _integer(document.get("page"), 1),
+        "pageSize": _integer(document.get("pageSize"), 1),
+        "totalPages": _integer(document.get("totalPages"), 0),
+        "tasks": _task_list(embedded.get("tasks")),
+    }
+
+
+def _object_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate object key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"non-finite number {value}")
+
+
+class RestClient:
+    """Fixed-route GET client for agenda, search, and task detail."""
+
+    def __init__(self, config: Config) -> None:
+        self._config = config
+
+    def agenda(self, day: str | None = None) -> dict[str, Any]:
+        """Return the projected agenda, optionally for one civil day."""
+        query: list[tuple[str, str]] = []
+        if day is not None:
+            try:
+                canonical = datetime.date.fromisoformat(day).isoformat()
+            except (TypeError, ValueError):
+                raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT) from None
+            if canonical != day:
+                raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+            query.append(("day", day))
+        document = self._get(f"{self._config.prefix}/agenda", query)
+        return _project_agenda(document)
+
+    def search_tasks(
+        self, terms: list[str], page: int = 1, page_size: int = 5
+    ) -> dict[str, Any]:
+        """Return one page of task search results; content is data."""
+        if (
+            not isinstance(terms, list)
+            or not terms
+            or any(not isinstance(term, str) or not term.strip() for term in terms)
+            or type(page) is not int
+            or page < 1
+            or type(page_size) is not int
+            or page_size < 1
+        ):
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+        query = [("search", term) for term in terms]
+        try:
+            query.extend((("page", str(page)), ("pageSize", str(page_size))))
+            for term in terms:
+                term.encode("utf-8")
+        except (ValueError, UnicodeError):
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT) from None
+        return _project_search(self._get(f"{self._config.prefix}/tasks", query))
+
+    def read_task(self, task_id: str) -> dict[str, Any]:
+        """Return the projected detail for one task identifier."""
+        if (
+            not isinstance(task_id, str)
+            or not task_id.strip()
+            or set(task_id) == {"."}
+            or any(
+                unicodedata.category(char) in {"Cc", "Cs"} for char in task_id
+            )
+        ):
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+        segment = quote(task_id, safe="")
+        document = self._get(f"{self._config.prefix}/tasks/{segment}")
+        result = _task_summary(document)
+        if result["id"] != task_id:
+            raise _invalid_response()
+        result["timeZone"] = _text(document.get("timeZone"), nonempty=True)
+        return result
+
+    def _get(self, route: str, query: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
+        target = route if not query else f"{route}?{urlencode(query)}"
+        try:
+            connection = http.client.HTTPSConnection(
+                self._config.host,
+                self._config.port,
+                timeout=_TIMEOUT_SECONDS,
+                context=ssl.create_default_context(),
+            )
+        except ssl.SSLError:
+            raise AdapterError(AdapterErrorKind.TLS_ERROR) from None
+        except OSError:
+            raise AdapterError(AdapterErrorKind.TRANSPORT_ERROR) from None
+        with contextlib.closing(connection):
+            try:
+                connection.request(
+                    "GET",
+                    target,
+                    headers={
+                        "Authorization": f"Bearer {self._config.bearer_token}",
+                        "Accept": _ACCEPT,
+                    },
+                )
+                response = connection.getresponse()
+            except ssl.SSLError:
+                raise AdapterError(AdapterErrorKind.TLS_ERROR) from None
+            except TimeoutError:
+                raise AdapterError(AdapterErrorKind.TIMEOUT) from None
+            except (OSError, http.client.HTTPException):
+                raise AdapterError(AdapterErrorKind.TRANSPORT_ERROR) from None
+            kind = self._status_kind(response.status)
+            if kind is not None:
+                raise AdapterError(kind)
+            media_type = (response.getheader("Content-Type") or "").split(";", 1)[0]
+            if media_type.strip().lower() != _ACCEPT:
+                raise _invalid_response()
+            body = self._read_body(response)
+        return self._decode_document(body)
+
+    @staticmethod
+    def _status_kind(status: int) -> AdapterErrorKind | None:
+        if status == 200:
+            return None
+        if status == 401:
+            return AdapterErrorKind.AUTHENTICATION_FAILED
+        if status == 403:
+            return AdapterErrorKind.ACCESS_DENIED
+        if status == 404:
+            return AdapterErrorKind.NOT_FOUND
+        if 500 <= status <= 599:
+            return AdapterErrorKind.UNAVAILABLE
+        return AdapterErrorKind.INVALID_RESPONSE
+
+    @staticmethod
+    def _read_body(response: http.client.HTTPResponse) -> bytes:
+        try:
+            body = response.read(_MAX_BODY_BYTES + 1)
+        except ssl.SSLError:
+            raise AdapterError(AdapterErrorKind.TLS_ERROR) from None
+        except TimeoutError:
+            raise AdapterError(AdapterErrorKind.TIMEOUT) from None
+        except (OSError, http.client.HTTPException):
+            raise AdapterError(AdapterErrorKind.TRANSPORT_ERROR) from None
+        if len(body) > _MAX_BODY_BYTES:
+            raise _invalid_response()
+        return body
+
+    @staticmethod
+    def _decode_document(body: bytes) -> dict[str, Any]:
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _invalid_response() from None
+        try:
+            document = json.loads(
+                text,
+                object_pairs_hook=_object_without_duplicates,
+                parse_constant=_reject_constant,
+            )
+        except (ValueError, RecursionError):
+            raise _invalid_response() from None
+        if not isinstance(document, dict):
+            raise _invalid_response()
+        return document

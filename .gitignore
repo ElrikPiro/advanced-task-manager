@@ -20,3 +20,5 @@ backend/tests/private/*
 frontend/node_modules/
 frontend/dist/
 .kilo/
+env.yml
+mcp/build/

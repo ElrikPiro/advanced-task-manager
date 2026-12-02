@@ -4,6 +4,14 @@
 
 A Python-based task management application with Telegram, command-line and resource-oriented HTTP interfaces for managing, scheduling and tracking tasks.
 
+### Local MCP adapter
+
+The standalone [MCP adapter](mcp/README.md) runs as a separate process. Chat
+clients discover and invoke its three read-only tools over stdio. The adapter
+uses authenticated HTTPS GET requests to the resource API; it does not import
+backend code, access task storage, or expose a network listener. Its build and
+dependencies are separate from those of the backend.
+
 ### Architecture Overview
 
 ```mermaid

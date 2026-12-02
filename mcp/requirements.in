@@ -1,0 +1,6 @@
+# Direct runtime and build dependencies for the local MCP adapter.
+# Every entry is pinned exactly; requirements.lock records the resolved
+# transitive closure for the supported build target.
+mcp==1.26.0
+PyYAML==6.0.3
+pyinstaller==6.19.0

@@ -1,0 +1,119 @@
+# elrikpiro-mcp
+
+Local, read-only [Model Context Protocol](https://modelcontextprotocol.io) (MCP)
+adapter for the ElrikPiro task manager. It exposes task reads to MCP clients
+over stdio and reaches the task service exclusively through its HTTPS JSON
+API using GET requests.
+
+This package is distributed as source plus a frozen single-file executable.
+It does not claim compatibility with any particular MCP client; verify the
+launch flow with the client you intend to use.
+
+## What it does
+
+- Serves MCP over stdio only; it never opens a network listener.
+- Exposes three read-only tools: `agenda` (daily agenda), `search_tasks`
+  (term search with pagination), and `read_task` (single-task detail). No
+  task is created, changed, or deleted.
+- Loads `env.yml` lazily on each tool call, so `tools/list` works even when
+  the configuration file is absent (calls then fail with a fixed message).
+- Sends the bearer token only in the `Authorization` header over verified
+  HTTPS; it never follows redirects and never uses ambient proxy settings.
+- Never prints request data, headers, or tokens to stdout or stderr. Tool
+  results are returned to the MCP client over the protocol channel as
+  intended; diagnostic output stays empty.
+
+## Requirements
+
+- CPython 3.11 (project contract). The checked-in `requirements.lock` was
+  resolved for Linux x86_64 on CPython 3.11.
+- For a different platform, architecture, or interpreter, regenerate the lock
+  on that target (`uv pip compile requirements.in --python <venv-python>
+  -o requirements.lock`) and verify the build there before distributing.
+  Native dependencies in the lock are platform-specific; a lock produced on
+  one target is not guaranteed to install or run on another.
+
+## Source usage
+
+```sh
+cd mcp
+python3.11 -m venv .venv            # or: uv venv --python 3.11 .venv
+.venv/bin/pip install -r requirements.lock
+# uv-created venvs have no pip; use instead:
+#   uv pip sync --python .venv/bin/python requirements.lock
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p '*_test.py'
+PYTHONPATH=src .venv/bin/python launcher.py
+```
+
+Place a real `env.yml` next to `launcher.py` (see `env.example.yml`). The file
+is ignored by version control and must never be committed or packaged.
+
+## Build
+
+```sh
+.venv/bin/python build.py
+.venv/bin/python package_plugin.py   # optional: ChatGPT plugin bundle
+```
+
+PyInstaller freezes `launcher.py` plus the `src/` package into
+`dist/elrikpiro-mcp` (on Windows the name gains an `.exe` suffix). Copy
+`env.yml` next to the produced executable; it resolves the configuration from
+the executable's own directory regardless of the working directory. Run the
+binary directly from any directory to speak MCP over stdio.
+
+`package_plugin.py` additionally emits
+`dist/elrikpiro-chatgpt-<platform>-<arch>.zip`, a local plugin bundle
+containing only `plugin.json`, `mcp.json`, and `bin/<executable>`.
+
+## Configuration (`env.yml`)
+
+Exactly two keys, both nonempty strings:
+
+- `base_url`: the full HTTPS API base, ending in `/api/v1`, optionally behind a
+  reverse-proxy path prefix, e.g.
+  `https://tasks.example.com/mount/manager/api/v1`. An optional explicit port
+  is allowed (`https://host:8443/api/v1`). Userinfo, query, fragment,
+  backslash, whitespace/control characters, unsafe path segments, and dot
+  segments are rejected. One trailing slash after `v1` is tolerated.
+- `bearer_token`: printable non-space ASCII token sent as
+  `Authorization: Bearer <token>`.
+
+Malformed files, duplicate or unknown keys, oversized files (>16 KiB), and
+invalid values are all rejected with a fixed error message.
+
+If the task service uses a private certificate authority, the client must
+trust it through the platform trust store or by pointing `SSL_CERT_FILE` at a
+PEM bundle containing the CA before launching the server. There is no
+insecure mode and certificate verification cannot be disabled.
+
+## Running with an MCP client
+
+Any stdio MCP client can launch the executable directly, for example with the
+Devin CLI:
+
+```sh
+devin mcp add elrikpiro -- /absolute/path/to/elrikpiro-mcp
+```
+
+For ChatGPT on desktop, install the plugin bundle produced by
+`package_plugin.py` by extracting it to a plugin directory and following the
+[local plugin installation guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually).
+This does not require publishing the plugin.
+After installation, place `env.yml` next to the executed bundle binary (the
+file the marketplace copied into its plugins directory) — the server resolves
+configuration from its own executable directory. If the installed location
+cannot be written to, provisioning the configuration is a blocker and the
+install cannot be completed.
+
+## Tests
+
+```sh
+cd mcp
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p '*_test.py'
+```
+
+The suite covers configuration validation, request projection, argument and
+status handling, credential-safe error mapping, and real loopback HTTPS
+behavior (trusted, untrusted, hostname-mismatch, and redirect cases) using
+throwaway certificates generated with the local OpenSSL CLI. No real
+credentials or external network are involved.

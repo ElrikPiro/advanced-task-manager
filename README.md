@@ -392,6 +392,17 @@ docker-compose build
 docker-compose up -d
 ```
 
+## MCP adapter
+
+The `mcp/` directory contains `elrikpiro-mcp`, a standalone read-only
+[Model Context Protocol](https://modelcontextprotocol.io) server that exposes
+the task agenda, search, and single-task detail to MCP clients over stdio.
+It is an external HTTPS GET client of the versioned resource API described
+above: it runs as a separate process, shares no code or state with the
+backend, and requires only the API base URL and bearer token from `env.yml`.
+See [mcp/README.md](mcp/README.md) for setup, configuration, and build
+instructions.
+
 ## Contributing
 
 We welcome contributions to Elrikpiro's Advanced Task Manager! To contribute, follow these steps:
