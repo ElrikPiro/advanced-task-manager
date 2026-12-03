@@ -1,9 +1,9 @@
 # elrikpiro-mcp
 
-Local, read-only [Model Context Protocol](https://modelcontextprotocol.io) (MCP)
-adapter for the ElrikPiro task manager. It exposes task reads to MCP clients
-over stdio and reaches the task service exclusively through its HTTPS JSON
-API using GET requests.
+Local [Model Context Protocol](https://modelcontextprotocol.io) (MCP)
+adapter for the ElrikPiro task manager. It exposes task reads and typed
+task writes to MCP clients over stdio and reaches the task service
+exclusively through its HTTPS JSON API.
 
 This package is distributed as source plus a frozen single-file executable.
 It does not claim compatibility with any particular MCP client; verify the
@@ -12,9 +12,12 @@ launch flow with the client you intend to use.
 ## What it does
 
 - Serves MCP over stdio only; it never opens a network listener.
-- Exposes three read-only tools: `agenda` (daily agenda), `search_tasks`
-  (term search with pagination), and `read_task` (single-task detail). No
-  task is created, changed, or deleted.
+- Exposes three read-only tools — `agenda` (daily agenda), `search_tasks`
+  (term search with pagination), and `read_task` (single-task detail) —
+  plus three write tools: `create_task`, `edit_task`, and `complete_task`.
+- Each write tool submits exactly one typed `POST /operations` request per
+  valid invocation and maps the receipt to a safe outcome. It never
+  retries or replays an operation automatically.
 - Loads `env.yml` lazily on each tool call, so `tools/list` works even when
   the configuration file is absent (calls then fail with a fixed message).
 - Sends the bearer token only in the `Authorization` header over verified
@@ -105,6 +108,65 @@ configuration from its own executable directory. If the installed location
 cannot be written to, provisioning the configuration is a blocker and the
 install cannot be completed.
 
+## Task writes
+
+The calling agent must show the exact proposed action and wait for
+explicit human confirmation before calling a write tool. If the proposal
+changes, ask again. The adapter validates and submits the operation but
+does not verify chat approval: a caller that skips confirmation can still
+write. Only connect clients you trust. There are no launch arguments,
+approval flags, or proof fields; the tool descriptions carry this
+guidance for the agent.
+
+### `create_task`
+
+`parameters` is `{"description": "..."}` or
+`{"description": "...", "context": "...", "totalCost": {"value": "2.5",
+"unit": "pomodoro"}}`; `context` and `totalCost` must be supplied
+together. `description` is required and nonblank, and `totalCost.value`
+is a decimal string. When omitted, the backend applies its defaults
+(context `inbox`, totalCost `1` pomodoro).
+
+### `edit_task`
+
+Arguments are `task_id` plus `parameters` containing `changes` and/or
+`effortDelta`:
+
+- `changes` may set `description`, `context`, `start`, `due`, `severity`,
+  `totalCost`, `calm`, `waited`, or `raised`. Only `waited` and `raised`
+  may be `null` to clear them. `totalCost` uses the same pomodoro object
+  shape as creation, `severity` is a finite number, and `calm` is a
+  boolean.
+- `effortDelta` is an increment: either a duration string or a pomodoro
+  object `{"value": "0.5", "unit": "pomodoro"}`. A duration string is a
+  single signed number with a `w`, `d`, `h`, `m`, `s`, or `p` unit
+  (e.g. `90m`, `-1.5h`, `2w`) or an `H:MM` clock form (e.g. `1:30`).
+  `start` and `due` pass through as text; the backend validates relative
+  dates.
+
+The adapter first reads the task by exact ID, so an unknown identifier
+fails before any write request is sent.
+
+### `complete_task`
+
+Arguments are `task_id` only. Completing a task that raised a wait event
+can release waiting tasks.
+
+### Outcomes
+
+A successful call returns `operationId`, `outcome: "succeeded"`,
+`taskId`, and `affectedIds`. A rejected call returns `outcome:
+"rejected"` with `effectsState: "none"` and a fixed `category`
+(`invalid-request`, `authentication-failed`, `access-denied`,
+`not-found`, `conflict`, `service-unavailable`, or
+`operation-failed`). `outcome: "partial"` or `"uncertain"` means effects
+may exist: inspect current task state with the read tools or task
+manager before trying another write. The server never automatically
+retries or replays an operation, and tool results never include backend
+detail text, links, or payloads. If a call is cancelled or disconnected
+before its result arrives, the operation may still have been applied.
+Check current task state before trying again.
+
 ## Tests
 
 ```sh
@@ -113,7 +175,8 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p '*_test.py'
 ```
 
 The suite covers configuration validation, request projection, argument and
-status handling, credential-safe error mapping, and real loopback HTTPS
-behavior (trusted, untrusted, hostname-mismatch, and redirect cases) using
-throwaway certificates generated with the local OpenSSL CLI. No real
-credentials or external network are involved.
+status handling, credential-safe error mapping, operation building and
+receipt mapping, and real loopback HTTPS behavior (trusted, untrusted,
+hostname-mismatch, redirect, and write cases) using throwaway certificates
+generated with the local OpenSSL CLI. No real credentials or external
+network are involved.

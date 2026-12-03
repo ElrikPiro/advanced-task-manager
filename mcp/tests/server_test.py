@@ -70,8 +70,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher_config.stop)
         self.addCleanup(patcher_client.stop)
 
-    async def test_exactly_three_read_only_tools(self) -> None:
-        tools = await self.server.list_tools()
+    async def test_read_tools_keep_read_only_annotations(self) -> None:
+        tools = (await self.server.list_tools())[:3]
         self.assertEqual(
             [tool.name for tool in tools], ["agenda", "search_tasks", "read_task"]
         )

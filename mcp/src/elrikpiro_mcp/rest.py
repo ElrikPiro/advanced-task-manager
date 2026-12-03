@@ -1,4 +1,4 @@
-"""GET-only HTTPS client and strict projection for task reads."""
+"""HTTPS client and strict projection for task reads and operations."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import math
 import ssl
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -177,6 +177,22 @@ def _reject_constant(value: str) -> None:
     raise ValueError(f"non-finite number {value}")
 
 
+def is_task_id(task_id: Any) -> bool:
+    """Return whether a value is a usable task identifier."""
+    return (
+        isinstance(task_id, str)
+        and bool(task_id.strip())
+        and set(task_id) != {"."}
+        and not any(
+            unicodedata.category(char) in {"Cc", "Cs"} for char in task_id
+        )
+    )
+
+
+def _media_type(response: http.client.HTTPResponse) -> str:
+    return (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+
 class RestClient:
     """Fixed-route GET client for agenda, search, and task detail."""
 
@@ -222,14 +238,7 @@ class RestClient:
 
     def read_task(self, task_id: str) -> dict[str, Any]:
         """Return the projected detail for one task identifier."""
-        if (
-            not isinstance(task_id, str)
-            or not task_id.strip()
-            or set(task_id) == {"."}
-            or any(
-                unicodedata.category(char) in {"Cc", "Cs"} for char in task_id
-            )
-        ):
+        if not is_task_id(task_id):
             raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
         segment = quote(task_id, safe="")
         document = self._get(f"{self._config.prefix}/tasks/{segment}")
@@ -241,6 +250,34 @@ class RestClient:
 
     def _get(self, route: str, query: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
         target = route if not query else f"{route}?{urlencode(query)}"
+        with self._response("GET", target) as response:
+            kind = self._status_kind(response.status)
+            if kind is not None:
+                raise AdapterError(kind)
+            if _media_type(response) != _ACCEPT:
+                raise _invalid_response()
+            body = self._read_body(response)
+        return self._decode_document(body)
+
+    def submit_operation(self, body: bytes) -> tuple[int, str, dict[str, Any]]:
+        """POST one operation body to the fixed operations route."""
+        with self._response(
+            "POST", f"{self._config.prefix}/operations", body=body
+        ) as response:
+            status = response.status
+            media = _media_type(response)
+            if not (
+                (status == 201 and media == "application/hal+json")
+                or (400 <= status <= 599 and media == "application/problem+json")
+            ):
+                raise _invalid_response()
+            document = self._decode_document(self._read_body(response))
+        return status, media, document
+
+    @contextlib.contextmanager
+    def _response(
+        self, method: str, target: str, *, body: bytes | None = None
+    ) -> Iterator[http.client.HTTPResponse]:
         try:
             connection = http.client.HTTPSConnection(
                 self._config.host,
@@ -254,14 +291,15 @@ class RestClient:
             raise AdapterError(AdapterErrorKind.TRANSPORT_ERROR) from None
         with contextlib.closing(connection):
             try:
-                connection.request(
-                    "GET",
-                    target,
-                    headers={
-                        "Authorization": f"Bearer {self._config.bearer_token}",
-                        "Accept": _ACCEPT,
-                    },
-                )
+                headers = {
+                    "Authorization": f"Bearer {self._config.bearer_token}",
+                    "Accept": _ACCEPT,
+                }
+                if body is None:
+                    connection.request(method, target, headers=headers)
+                else:
+                    headers["Content-Type"] = "application/json"
+                    connection.request(method, target, body=body, headers=headers)
                 response = connection.getresponse()
             except ssl.SSLError:
                 raise AdapterError(AdapterErrorKind.TLS_ERROR) from None
@@ -269,14 +307,7 @@ class RestClient:
                 raise AdapterError(AdapterErrorKind.TIMEOUT) from None
             except (OSError, http.client.HTTPException):
                 raise AdapterError(AdapterErrorKind.TRANSPORT_ERROR) from None
-            kind = self._status_kind(response.status)
-            if kind is not None:
-                raise AdapterError(kind)
-            media_type = (response.getheader("Content-Type") or "").split(";", 1)[0]
-            if media_type.strip().lower() != _ACCEPT:
-                raise _invalid_response()
-            body = self._read_body(response)
-        return self._decode_document(body)
+            yield response
 
     @staticmethod
     def _status_kind(status: int) -> AdapterErrorKind | None:
