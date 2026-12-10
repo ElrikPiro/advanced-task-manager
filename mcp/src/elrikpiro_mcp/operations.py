@@ -6,7 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from .errors import AdapterError, AdapterErrorKind
@@ -174,12 +174,19 @@ def complete_operation(task_id: str) -> TaskOperation:
     return _build("complete-task", task_id, {})
 
 
-def _uncertain(operation: TaskOperation) -> dict[str, Any]:
+class _IdentifiedOperation(Protocol):
+    @property
+    def id(self) -> str: ...
+
+
+def _uncertain(
+    operation: _IdentifiedOperation, *, inspect: str = _INSPECT
+) -> dict[str, Any]:
     return {
         "operationId": operation.id,
         "outcome": "uncertain",
         "effectsState": "unknown",
-        "message": _INSPECT,
+        "message": inspect,
     }
 
 
@@ -223,7 +230,11 @@ def _success(
 
 
 def _problem(
-    operation: TaskOperation, status: int, document: dict[str, Any]
+    operation: _IdentifiedOperation,
+    status: int,
+    document: dict[str, Any],
+    *,
+    inspect: str = _INSPECT,
 ) -> dict[str, Any]:
     code = document.get("code")
     effects = document.get("effectsState")
@@ -240,14 +251,14 @@ def _problem(
         )
         or effects not in ("none", "partial", "unknown")
     ):
-        return _uncertain(operation)
+        return _uncertain(operation, inspect=inspect)
     if document.get("operationId") != operation.id and not (
         "operationId" not in document
         and status == 401
         and code == "authentication-required"
         and effects == "none"
     ):
-        return _uncertain(operation)
+        return _uncertain(operation, inspect=inspect)
     category = _CATEGORIES.get(status, "operation-failed")
     return {
         "operationId": operation.id,
@@ -259,7 +270,7 @@ def _problem(
         "message": (
             "The task service reported no effects."
             if effects == "none"
-            else _INSPECT
+            else inspect
         ),
     }
 

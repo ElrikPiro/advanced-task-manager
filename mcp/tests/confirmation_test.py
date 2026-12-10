@@ -31,7 +31,20 @@ _TOOL_NAMES = [
     "create_task",
     "edit_task",
     "complete_task",
+    "list_projects",
+    "read_project",
+    "new_project",
+    "set_project",
+    "edit_project",
 ]
+_WRITE_TOOL_NAMES = {
+    "create_task",
+    "edit_task",
+    "complete_task",
+    "new_project",
+    "set_project",
+    "edit_project",
+}
 
 
 def _task(task_id: str, status: str = "open") -> dict[str, Any]:
@@ -126,14 +139,21 @@ class WriteToolsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_seven_tools_with_write_guidance(self) -> None:
+    async def test_twelve_tools_with_write_guidance(self) -> None:
         tools = await self.server.list_tools()
         self.assertEqual([tool.name for tool in tools], _TOOL_NAMES)
-        writes = {tool.name: tool for tool in tools[4:]}
+        writes = {
+            tool.name: tool
+            for tool in tools
+            if tool.name in _WRITE_TOOL_NAMES
+        }
         for name, noun in (
             ("create_task", "task creation"),
             ("edit_task", "task edit"),
             ("complete_task", "task completion"),
+            ("new_project", "project creation"),
+            ("set_project", "project status change"),
+            ("edit_project", "project content edit"),
         ):
             with self.subTest(tool=name):
                 tool = writes[name]
@@ -164,6 +184,12 @@ class WriteToolsTest(unittest.IsolatedAsyncioTestCase):
                 ("complete_task", {"task_id": "t", "approve": True}),
                 ("complete_task", {"task_id": "t", "parameters": {}}),
                 ("complete_task", {}),
+                ("new_project", {"description": "x"}),
+                ("new_project", {"name": "p", "approve": True}),
+                ("set_project", {"name": "p"}),
+                ("set_project", {"name": "p", "status": "open", "approve": True}),
+                ("edit_project", {"name": "p"}),
+                ("edit_project", {"name": "p", "parameters": {}, "consent": "yes"}),
             )
             for name, arguments in bad_calls:
                 with self.subTest(tool=name, arguments=arguments):
@@ -424,7 +450,8 @@ class StdioWriteTest(unittest.IsolatedAsyncioTestCase):
                     tool["name"]: " ".join(
                         (tool.get("description") or "").split()
                     )
-                    for tool in tools[4:]
+                    for tool in tools
+                    if tool["name"] in _WRITE_TOOL_NAMES
                 }
                 for name, description in descriptions.items():
                     self.assertIn("explicitly confirms", description)

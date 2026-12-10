@@ -7,9 +7,10 @@ A Python-based task management application with Telegram, command-line and resou
 ### Local MCP adapter
 
 The standalone [MCP adapter](mcp/README.md) runs as a separate process. Chat
-clients discover and invoke its four read-only tools and three typed write
-tools (`create_task`, `edit_task`, `complete_task`) over stdio. Each write
-submits one `POST /operations` request per valid invocation; confirmation is the
+clients discover and invoke its six read-only tools and six typed write
+tools (`create_task`, `edit_task`, `complete_task`, `new_project`,
+`set_project`, `edit_project`) over stdio. Each admitted write submits one
+`POST /operations` request; confirmation is the
 calling agent's responsibility and the adapter does not verify it. The
 adapter uses authenticated HTTPS requests to the resource API; it does not
 import backend code, access task storage, or expose a network listener. Its
@@ -17,6 +18,13 @@ build and dependencies are separate from those of the backend.
 
 The read-only `list` tool uses one `GET /tasks` request with pagination and no
 search or explicit filters, preserving the backend's default active-task view.
+
+The project tools (`list_projects`, `read_project`, `new_project`,
+`set_project`, `edit_project`) reuse the same HTTPS client and the existing
+project REST routes (`GET /projects`, `GET /projects/{name}`,
+`POST /operations`); the backend requires no changes. Creation and reopening
+run a project read as a non-atomic existence preflight, and content edits
+support both the JSON description and the Markdown note-line contracts.
 
 ### Architecture Overview
 

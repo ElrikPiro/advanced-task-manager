@@ -10,7 +10,7 @@ import math
 import ssl
 import unicodedata
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
 from .config import Config
@@ -164,6 +164,37 @@ def _project_task_page(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _project_summary(value: Any) -> dict[str, Any]:
+    project = _mapping(value)
+    name = project.get("name")
+    status = project.get("status")
+    if not is_project_name(name) or status not in PROJECT_STATUSES:
+        raise _invalid_response()
+    summary: dict[str, Any] = {"name": name, "status": status}
+    if "description" in project:
+        summary["description"] = _text(project.get("description"))
+    return summary
+
+
+def _project_list(document: dict[str, Any], status: str) -> dict[str, Any]:
+    if document.get("status") != status:
+        raise _invalid_response()
+    embedded = _mapping(document.get("_embedded"))
+    entries = embedded.get("projects")
+    if not isinstance(entries, list):
+        raise _invalid_response()
+    total = _integer(document.get("total"), 0)
+    if total != len(entries):
+        raise _invalid_response()
+    projects = [_project_summary(item) for item in entries]
+    if any(project["status"] != status for project in projects):
+        raise _invalid_response()
+    names = [project["name"] for project in projects]
+    if len(set(names)) != len(names):
+        raise _invalid_response()
+    return {"status": status, "total": total, "projects": projects}
+
+
 def _object_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -189,8 +220,42 @@ def is_task_id(task_id: Any) -> bool:
     )
 
 
+ProjectStatus = Literal["open", "closed", "on-hold"]
+PROJECT_STATUSES: tuple[ProjectStatus, ...] = ("open", "closed", "on-hold")
+
+
+def is_project_name(value: Any) -> bool:
+    """Return whether a value is a usable opaque project name."""
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value not in (".", "..")
+        and not any(
+            unicodedata.category(char) in {"Cc", "Cs"} for char in value
+        )
+    )
+
+
 def _media_type(response: http.client.HTTPResponse) -> str:
     return (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+
+def _require_not_found_problem(document: dict[str, Any]) -> None:
+    # The REST adapter uses the same code for an unmatched route.
+    if (
+        type(document.get("status")) is not int
+        or document["status"] != 404
+        or document.get("code") != "not-found"
+        or document.get("type") != "urn:elrikpiro:problem:not-found"
+        or document.get("effectsState") != "none"
+        or document.get("detail")
+        != "The requested resource or retained result was not found"
+        or any(
+            not isinstance(document.get(key), str) or not document[key]
+            for key in ("title", "instance", "requestId")
+        )
+    ):
+        raise _invalid_response()
 
 
 class RestClient:
@@ -263,9 +328,49 @@ class RestClient:
         result["timeZone"] = _text(document.get("timeZone"), nonempty=True)
         return result
 
-    def _get(self, route: str, query: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
+    def list_projects(self, status: ProjectStatus = "open") -> dict[str, Any]:
+        """Return the projected project collection for one status filter."""
+        if status not in PROJECT_STATUSES:
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+        document = self._get(
+            f"{self._config.prefix}/projects", [("status", status)]
+        )
+        return _project_list(document, status)
+
+    def read_project(self, name: str) -> dict[str, Any]:
+        """Return the projected detail for one exact project name."""
+        if not is_project_name(name):
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+        segment = quote(name, safe="")
+        document = self._get(
+            f"{self._config.prefix}/projects/{segment}",
+            strict_project_not_found=True,
+        )
+        content_keys = {"description", "content"} & set(document)
+        if len(content_keys) != 1:
+            raise _invalid_response()
+        result = _project_summary(document)
+        if result["name"] != name:
+            raise _invalid_response()
+        if "content" in document:
+            result["content"] = _text(document.get("content"))
+        return result
+
+    def _get(
+        self,
+        route: str,
+        query: Sequence[tuple[str, str]] = (),
+        *,
+        strict_project_not_found: bool = False,
+    ) -> dict[str, Any]:
         target = route if not query else f"{route}?{urlencode(query)}"
         with self._response("GET", target) as response:
+            if strict_project_not_found and response.status == 404:
+                if _media_type(response) != "application/problem+json":
+                    raise _invalid_response()
+                _require_not_found_problem(
+                    self._decode_document(self._read_body(response))
+                )
             kind = self._status_kind(response.status)
             if kind is not None:
                 raise AdapterError(kind)

@@ -397,9 +397,9 @@ docker-compose up -d
 The `mcp/` directory contains `elrikpiro-mcp`, a standalone
 [Model Context Protocol](https://modelcontextprotocol.io) server that exposes
 the task agenda, paginated active-task listing, search, single-task detail,
-and typed task creation, edit, and completion to MCP clients over stdio.
-Write tools submit one typed
-`POST /operations` request per call; obtaining human confirmation is the
+project listing and detail, and typed task and project writes to MCP clients
+over stdio. Each admitted write submits one typed `POST /operations` request;
+obtaining human confirmation is the
 calling agent's responsibility and the adapter does not verify it. It is an
 external HTTPS client of the versioned resource API
 described above: it runs as a separate process, shares no code or state with

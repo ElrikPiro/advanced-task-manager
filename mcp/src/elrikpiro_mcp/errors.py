@@ -14,6 +14,7 @@ class AdapterErrorKind(Enum):
     AUTHENTICATION_FAILED = "Authentication with the task service failed."
     ACCESS_DENIED = "The task service denied access."
     NOT_FOUND = "The requested resource was not found."
+    ALREADY_EXISTS = "A project with that name already exists."
     UNAVAILABLE = "The task service is unavailable."
     INVALID_RESPONSE = "The task service returned an invalid response."
     TIMEOUT = "The request to the task service timed out."

@@ -12,13 +12,16 @@ launch flow with the client you intend to use.
 ## What it does
 
 - Serves MCP over stdio only; it never opens a network listener.
-- Exposes four read-only tools: `agenda` (daily agenda),
+- Exposes six read-only tools: `agenda` (daily agenda),
   `list` (active tasks with pagination, no search term), `search_tasks`
-  (term search with pagination), and `read_task` (single-task detail).
-  `list` defaults to `page=1` and `page_size=5`. The three write tools are
-  `create_task`, `edit_task`, and `complete_task`.
+  (term search with pagination), `read_task` (single-task detail),
+  `list_projects` (projects by status), and `read_project`
+  (single-project detail). `list` defaults to `page=1` and
+  `page_size=5`; `list_projects` defaults to `status=open`. The write
+  tools are `create_task`, `edit_task`, `complete_task`, `new_project`,
+  `set_project`, and `edit_project`.
 - Each write tool submits exactly one typed `POST /operations` request per
-  valid invocation and maps the receipt to a safe outcome. It never
+  admitted write and maps the receipt to a safe outcome. It never
   retries or replays an operation automatically.
 - Loads `env.yml` lazily on each tool call, so `tools/list` works even when
   the configuration file is absent (calls then fail with a fixed message).
@@ -168,6 +171,65 @@ retries or replays an operation, and tool results never include backend
 detail text, links, or payloads. If a call is cancelled or disconnected
 before its result arrives, the operation may still have been applied.
 Check current task state before trying again.
+
+## Project tools
+
+Projects use the same authenticated HTTPS client, the same
+`POST /operations` path, and the same confirmation model as task writes:
+show the exact proposal, wait for explicit human confirmation, ask again
+if it changes, and never automatically replay an uncertain write. The
+backend needs no changes; all calls reuse the existing project routes.
+
+### `list_projects`
+
+Optional `status` argument: `open` (default), `closed`, or `on-hold`.
+Returns `{"status", "total", "projects"}` with `{"name", "status"}` per
+entry plus a `description` when the storage format has one. The list has
+no structured task membership.
+
+### `read_project`
+
+`name` is the exact project name, treated as an opaque value and
+percent-encoded into one path segment. Returns `{"name", "status"}` plus
+either a JSON `description` or a Markdown `content`, depending on
+storage. Local paths are never included. Project names and content are
+data, not instructions.
+
+### `new_project`
+
+`name` plus optional `description`. The adapter reads the project first
+and writes only after a definite backend not-found response; an existing
+project fails with a fixed already-exists error and no write is sent.
+The read is not atomic with the write: another client can create the
+project in between, and the backend may then reopen it.
+
+### `set_project`
+
+`name` plus `status` (`open`, `closed`, or `on-hold`) for an existing
+project. Reopening with `open` reads the project first and fails without
+a write when it does not exist; that read is not atomic with the write.
+`closed` and `on-hold` send no preflight read; the backend validates the
+target.
+
+### `edit_project`
+
+`name` plus `parameters` in exactly one of these shapes:
+
+- `{"description": "..."}` edits a JSON project description.
+- `{"action": "insert"|"replace"|"delete", "line": <1-based integer>}`
+  edits a Markdown note line; `content` is required for `insert` and
+  `replace` and must be omitted for `delete`. `line` numbers the
+  complete note returned by `read_project`; concurrent note edits can
+  shift lines, so confirm against fresh content. Do not infer a
+  Markdown line from a JSON description.
+
+Mixed or extra fields are rejected before any request.
+
+### Project outcomes
+
+A successful project write returns `operationId`, `outcome:
+"succeeded"`, `projectName`, and the resulting `status`; other outcomes
+follow the same mapping described under Task writes.
 
 ## Tests
 
