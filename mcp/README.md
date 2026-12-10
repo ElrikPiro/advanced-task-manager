@@ -12,9 +12,11 @@ launch flow with the client you intend to use.
 ## What it does
 
 - Serves MCP over stdio only; it never opens a network listener.
-- Exposes three read-only tools — `agenda` (daily agenda), `search_tasks`
-  (term search with pagination), and `read_task` (single-task detail) —
-  plus three write tools: `create_task`, `edit_task`, and `complete_task`.
+- Exposes four read-only tools: `agenda` (daily agenda),
+  `list` (active tasks with pagination, no search term), `search_tasks`
+  (term search with pagination), and `read_task` (single-task detail).
+  `list` defaults to `page=1` and `page_size=5`. The three write tools are
+  `create_task`, `edit_task`, and `complete_task`.
 - Each write tool submits exactly one typed `POST /operations` request per
   valid invocation and maps the receipt to a safe outcome. It never
   retries or replays an operation automatically.

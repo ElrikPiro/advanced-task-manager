@@ -153,7 +153,7 @@ def _project_agenda(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _project_search(document: dict[str, Any]) -> dict[str, Any]:
+def _project_task_page(document: dict[str, Any]) -> dict[str, Any]:
     embedded = _mapping(document.get("_embedded"))
     return {
         "total": _integer(document.get("total"), 0),
@@ -194,7 +194,7 @@ def _media_type(response: http.client.HTTPResponse) -> str:
 
 
 class RestClient:
-    """Fixed-route GET client for agenda, search, and task detail."""
+    """Fixed-route HTTPS client for task reads and typed operations."""
 
     def __init__(self, config: Config) -> None:
         self._config = config
@@ -212,6 +212,21 @@ class RestClient:
             query.append(("day", day))
         document = self._get(f"{self._config.prefix}/agenda", query)
         return _project_agenda(document)
+
+    def list_tasks(self, page: int = 1, page_size: int = 5) -> dict[str, Any]:
+        """Return one page of the backend's default active-task view."""
+        if (
+            type(page) is not int
+            or page < 1
+            or type(page_size) is not int
+            or page_size < 1
+        ):
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT)
+        try:
+            query = [("page", str(page)), ("pageSize", str(page_size))]
+        except ValueError:
+            raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT) from None
+        return _project_task_page(self._get(f"{self._config.prefix}/tasks", query))
 
     def search_tasks(
         self, terms: list[str], page: int = 1, page_size: int = 5
@@ -234,7 +249,7 @@ class RestClient:
                 term.encode("utf-8")
         except (ValueError, UnicodeError):
             raise AdapterError(AdapterErrorKind.INVALID_ARGUMENT) from None
-        return _project_search(self._get(f"{self._config.prefix}/tasks", query))
+        return _project_task_page(self._get(f"{self._config.prefix}/tasks", query))
 
     def read_task(self, task_id: str) -> dict[str, Any]:
         """Return the projected detail for one task identifier."""

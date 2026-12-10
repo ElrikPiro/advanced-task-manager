@@ -386,6 +386,29 @@ class RestClientTest(unittest.TestCase):
             self.assertIn(field, summary)
             self.assertIsNone(summary[field])
 
+    # --- list_tasks ---
+
+    def test_list_request_shape_and_projection(self) -> None:
+        self._serve(search_document(page=2, pageSize=10, totalPages=4))
+        result = self.client.list_tasks(page=2, page_size=10)
+        self.assertEqual(len(_FakeConnection.created), 1)
+        [(method, target, _)] = _FakeConnection.created[0].requests
+        self.assertEqual((method, target), ("GET", "/api/v1/tasks?page=2&pageSize=10"))
+        self.assertEqual(
+            set(result), {"total", "page", "pageSize", "totalPages", "tasks"}
+        )
+        self.assertEqual((result["page"], result["pageSize"], result["totalPages"]), (2, 10, 4))
+        self.assertEqual([task["id"] for task in result["tasks"]], ["task-1"])
+        self.assertNotIn("_links", result["tasks"][0])
+
+    def test_list_rejects_nonpositive_pagination_before_network(self) -> None:
+        for page, page_size in ((0, 5), (1, -1)):
+            with self.subTest(page=page, page_size=page_size):
+                with self.assertRaises(AdapterError) as captured:
+                    self.client.list_tasks(page, page_size)
+                self.assertIs(captured.exception.kind, AdapterErrorKind.INVALID_ARGUMENT)
+        self.assertEqual(_FakeConnection.created, [])
+
     # --- search_tasks ---
 
     def test_search_request_shape_and_projection(self) -> None:

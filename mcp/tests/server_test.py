@@ -33,6 +33,9 @@ class _FakeRestClient:
     def agenda(self, day: str | None = None) -> dict:
         return self._record("agenda", day)
 
+    def list_tasks(self, page: int = 1, page_size: int = 5) -> dict:
+        return self._record("list", page, page_size)
+
     def search_tasks(
         self, terms: list[str], page: int = 1, page_size: int = 5
     ) -> dict:
@@ -71,9 +74,9 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher_client.stop)
 
     async def test_read_tools_keep_read_only_annotations(self) -> None:
-        tools = (await self.server.list_tools())[:3]
+        tools = (await self.server.list_tools())[:4]
         self.assertEqual(
-            [tool.name for tool in tools], ["agenda", "search_tasks", "read_task"]
+            [tool.name for tool in tools], ["agenda", "list", "search_tasks", "read_task"]
         )
         for tool in tools:
             with self.subTest(tool=tool.name):
@@ -96,6 +99,20 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self._patch_dependencies()
         await self.server.call_tool("agenda", {})
         self.assertEqual(_FakeRestClient.calls, [("agenda", None)])
+
+    async def test_list_call_defaults_and_explicit_pagination(self) -> None:
+        self._patch_dependencies()
+        await self.server.call_tool("list", {})
+        await self.server.call_tool("list", {"page": 2, "page_size": 10})
+        self.assertEqual(_FakeRestClient.calls, [("list", 1, 5), ("list", 2, 10)])
+
+    async def test_list_rejects_non_integer_pagination(self) -> None:
+        self._patch_dependencies()
+        for arguments in ({"page": True}, {"page_size": "5"}, {"page": 1.5}):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ToolError):
+                    await self.server.call_tool("list", arguments)
+        self.assertEqual(_FakeRestClient.calls, [])
 
     async def test_search_tasks_call_wiring(self) -> None:
         self._patch_dependencies()

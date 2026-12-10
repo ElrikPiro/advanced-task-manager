@@ -1,4 +1,4 @@
-"""Write-tool coverage: six tools, argument guard, typed operation results."""
+"""Write-tool coverage: tool discovery, argument guard, and typed results."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ MCP_ROOT = Path(__file__).resolve().parents[1]
 _GENERIC = "Invalid tool arguments or tool execution failed."
 _TOOL_NAMES = [
     "agenda",
+    "list",
     "search_tasks",
     "read_task",
     "create_task",
@@ -125,10 +126,10 @@ class WriteToolsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_six_tools_with_write_guidance(self) -> None:
+    async def test_seven_tools_with_write_guidance(self) -> None:
         tools = await self.server.list_tools()
         self.assertEqual([tool.name for tool in tools], _TOOL_NAMES)
-        writes = {tool.name: tool for tool in tools[3:]}
+        writes = {tool.name: tool for tool in tools[4:]}
         for name, noun in (
             ("create_task", "task creation"),
             ("edit_task", "task edit"),
@@ -375,7 +376,7 @@ class _JsonRpc:
 
 
 class StdioWriteTest(unittest.IsolatedAsyncioTestCase):
-    """Raw stdio smoke: ordinary no-args launch lists six write tools."""
+    """Raw stdio smoke: ordinary no-args launch lists read and write tools."""
 
     async def test_no_args_launch_lists_writes_and_fails_safely(
         self,
@@ -423,7 +424,7 @@ class StdioWriteTest(unittest.IsolatedAsyncioTestCase):
                     tool["name"]: " ".join(
                         (tool.get("description") or "").split()
                     )
-                    for tool in tools[3:]
+                    for tool in tools[4:]
                 }
                 for name, description in descriptions.items():
                     self.assertIn("explicitly confirms", description)
